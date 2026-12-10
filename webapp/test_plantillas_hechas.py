@@ -24,7 +24,7 @@ CASOS = [
     ('RIP-2323-A.xlsx', 'RIP-2323-A'),
 ]
 
-IGNORAR = {'ean', 'resumen_errores'}   # ean se genera con semilla propia
+IGNORAR = {'ean', 'resumen_errores'}   # el EAN nuevo se genera aleatoriamente
 
 
 class _Prog(Progreso):

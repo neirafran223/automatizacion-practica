@@ -37,14 +37,17 @@ REGLAS QUE SE RESPETAN
   entre productos distintos y otra entre planillas, y esas filas quedan
   realmente vacías (sin "Nuevo", "$", ni ningún valor por defecto).
 - Título: sin "Ripholia", traducido al español (ciertas palabras en
-  inglés se mantienen), máximo 60 caracteres cortando en palabra y sin
-  el SKU adosado.
+  inglés se mantienen) y con el MODELO sin prefijo al final. No duplica
+  el código si ya aparece en el título y conserva el máximo de 60
+  caracteres priorizando el código final.
 - Fotos: todas las URLs se copian tal cual, incluidos los .webp.
-- SKU y MODELO llevan el prefijo H- (si ya lo traen no se toca; si no,
-  se agrega). El contador "SKU sin H-" informa cuántos venían sin el
-  prefijo.
-- EAN: se valida (13 dígitos con dígito verificador) y que no esté
-  repetido; si no pasa, se genera uno nuevo.
+- SKU y MODELO quedan con un único prefijo H-: convierte un prefijo
+  inicial L- a H-, elimina prefijos iniciales repetidos y conserva el
+  resto del identificador sin asumir un formato específico.
+- EAN: si la plantilla tiene la columna "Código universal de producto",
+  conserva los códigos válidos y únicos; si falta uno, no es válido o se
+  repite, genera un código aleatorio único de 13 dígitos con dígito
+  verificador.
 - SKU repetidos dentro de la misma corrida se omiten (contador "SKU
   repetidos omitidos").
 - Columnas de la planilla vieja que no existen en la plantilla nueva se

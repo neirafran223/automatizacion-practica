@@ -138,27 +138,13 @@ def _a_numero(t):
 
 
 def _con_prefijo_h(valor: str) -> str:
-    """Devuelve el valor con prefijo 'H-'.
-
-    - Si ya comienza con 'H-' (ignorando mayúsculas) lo devuelve tal cual,
-      manteniendo la capitalización original.
-    - Si comienza con 'H' sin guion, lo transforma a 'H-<resto>'.
-    - En cualquier otro caso, antepone 'H-'.
-    """
+    """Normaliza los prefijos iniciales para dejar exactamente un 'H-'."""
     v = (valor or "").strip()
     if not v:
         return v
 
-    # Ya tiene el prefijo (H- o h-)
-    if v.upper().startswith("H-"):
-        return v
-
-    # Caso "Hxxxxx" sin guion
-    if v.upper().startswith("H"):
-        resto = v[1:].lstrip("-")
-        return f"H-{resto}"
-
-    # Caso sin prefijo
+    while v[:2].upper() in ("H-", "L-"):
+        v = v[2:].lstrip()
     return f"H-{v}"
 
 
@@ -212,16 +198,38 @@ def _traducir_titulo(texto):
     return ' '.join(re.sub(r'[A-Za-z]+', reemplazar, str(texto or '')).split())
 
 
-def _sku_sin_h(sku):
-    s = ' '.join(str(sku or '').split())
-    if len(s) > 2 and s[0].upper() == 'H' and s[1] == '-':
-        s = s[2:].lstrip('- ')
+def _codigo_sin_prefijo(codigo):
+    s = ' '.join(str(codigo or '').split())
+    while s[:2].upper() in ('H-', 'L-'):
+        s = s[2:].lstrip()
     return s
 
 
-def _titulo_final(titulo):
+def _titulo_final(titulo, modelo=None, sku=None):
     t = _quitar_marca(titulo)
     t = _traducir_titulo(t)
+
+    codigo = _codigo_sin_prefijo(modelo) or _codigo_sin_prefijo(sku)
+    if codigo:
+        variantes = sorted({
+            codigo, 'H-' + codigo, 'L-' + codigo,
+            'H-L-' + codigo, 'L-H-' + codigo,
+        }, key=len, reverse=True)
+        patron = re.compile(
+            r'(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])'
+            % '|'.join(re.escape(v) for v in variantes),
+            flags=re.IGNORECASE,
+        )
+        t = ' '.join(patron.sub(' ', t).split())
+        limite_base = max(0, 59 - len(codigo))
+        if len(t) > limite_base:
+            corte = t[:limite_base].rstrip()
+            if ' ' in corte:
+                corte = corte.rsplit(' ', 1)[0]
+            t = corte
+        t = (t + ' ' + codigo).strip()
+        return t, True
+
     ajustado = False
     if len(t) > 60:
         corte = t[:60].rstrip()
@@ -233,11 +241,10 @@ def _titulo_final(titulo):
 
 
 # ----------------------------------------------------------------------
-# Generación de EAN único (determinístico por SKU)
-def _ean_unico(usados, semilla):
-    intento = 0
+# Generación de EAN aleatorio y único
+def _ean_unico(usados):
     while True:
-        rng = random.Random(f"{semilla}#{intento}")
+        rng = random.SystemRandom()
         cuerpo = [rng.randint(0, 9) for _ in range(12)]
         suma = sum(d * (3 if i % 2 else 1) for i, d in enumerate(cuerpo))
         dv = (10 - suma % 10) % 10
@@ -245,7 +252,6 @@ def _ean_unico(usados, semilla):
         if ean not in usados:
             usados.add(ean)
             return ean
-        intento += 1
 
 
 # ----------------------------------------------------------------------
@@ -503,11 +509,11 @@ def _nuevo_ctx(hojas_n):
     }
 
 
-def _valor_conversion(clave_n, valor, ctx, semilla):
+def _valor_conversion(clave_n, valor, ctx, modelo=None, sku=None):
     """Valor final para una celda de la plantilla nueva."""
     if clave_n.startswith('TITULO'):
         t = str(valor)
-        final, _ajustado = _titulo_final(t)
+        final, _ajustado = _titulo_final(t, modelo, sku)
         if final != t:
             ctx['titulos_ajustados'] += 1
         return final
@@ -525,7 +531,7 @@ def _valor_conversion(clave_n, valor, ctx, semilla):
             ctx['usados_ean'].add(ean)
             return ean
         ctx['ean_nuevos'] += 1
-        return _ean_unico(ctx['usados_ean'], semilla)
+        return _ean_unico(ctx['usados_ean'])
     if any(h in clave_n for h in COLS_NUM):
         if isinstance(valor, str):
             try:
@@ -540,9 +546,14 @@ def _valor_conversion(clave_n, valor, ctx, semilla):
     return valor
 
 
-def _escribir_fila(ws_v, r_v, ws_n, fila, pares, cols_n, ctx, semilla):
+def _escribir_fila(ws_v, r_v, ws_n, fila, pares, cols_n, cols_v, ctx):
     """Escribe una fila de datos sin pisar fórmulas ni marcadores."""
     rp = _rp()
+    modelo = (ws_v.cell(r_v, cols_v['MODELO'][0]).value
+              if 'MODELO' in cols_v else None)
+    sku = (ws_v.cell(r_v, cols_v['SKU'][0]).value
+           if 'SKU' in cols_v else None)
+    ean_pareado = False
     # 1) los marcadores de posición de la plantilla quedan vacíos en la fila
     for _k, (c_n, _t) in cols_n.items():
         celda = ws_n.cell(fila, c_n)
@@ -556,15 +567,30 @@ def _escribir_fila(ws_v, r_v, ws_n, fila, pares, cols_n, ctx, semilla):
         actual = destino.value
         if isinstance(actual, str) and actual.startswith('='):
             continue          # nunca se pisa una fórmula de la plantilla
+        es_ean = clave_n.startswith('CODIGO UNIVERSAL')
+        if es_ean:
+            ean_pareado = True
         valor = ws_v.cell(r_v, col_v).value
-        if valor is None:
+        if valor is None and not es_ean:
             continue
-        if isinstance(valor, str):
+        if isinstance(valor, str) and not es_ean:
             if valor.strip() == '':
                 continue
             if rp.norm(valor) in ctx['placeholders']:
                 continue      # marcador de la vieja: no se copia
-        destino.value = _valor_conversion(clave_n, valor, ctx, semilla)
+        destino.value = _valor_conversion(clave_n, valor, ctx, modelo, sku)
+
+    # Generar también un código si la plantilla lo contempla pero la fuente
+    # no tiene una columna de EAN.
+    if not ean_pareado:
+        for clave_n, (col_n, _t) in cols_n.items():
+            if not clave_n.startswith('CODIGO UNIVERSAL'):
+                continue
+            destino = ws_n.cell(fila, col_n)
+            if not (isinstance(destino.value, str) and destino.value.startswith('=')):
+                ctx['ean_nuevos'] += 1
+                destino.value = _ean_unico(ctx['usados_ean'])
+            break
 
 
 def _convertir_en(ruta, wb_n, ctx, categoria_usuario=None):
@@ -608,9 +634,8 @@ def _convertir_en(ruta, wb_n, ctx, categoria_usuario=None):
                         ctx['duplicadas'] += 1
                         continue
                     ctx['usados_sku'].add(sku_final)
-                semilla = sku_final or f'{nombre}#{r_v}'
                 _escribir_fila(ws_v, r_v, ws_n, est['fila'],
-                               pares, cols_n, ctx, semilla)
+                               pares, cols_n, cols_v, ctx)
                 est['ultima'] = est['fila']
                 est['fila'] += 1
                 filas += 1
